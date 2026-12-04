@@ -1,0 +1,32 @@
+-- Least-privilege database roles. (Extension .psql, not .sql, so the postgres image does not
+-- run it by itself without the variables below.) Run as the schema owner (POSTGRES_USER) with psql:
+--   -v app_pw=... -v backup_pw=... -v owner=<schema owner> -v dbname=<database>
+-- Safe to run again: roles are created once and their passwords updated.
+--
+--   owner (POSTGRES_USER)  creates and migrates the schema; used only by the `migrate` job
+--   nisye_app              the bot: SELECT and INSERT only. It cannot UPDATE or DELETE,
+--                          and cannot drop or disable the append-only triggers.
+--   nisye_backup           read-only, for pg_dump.
+\set ON_ERROR_STOP on
+SET client_min_messages = warning;
+
+SELECT format('CREATE ROLE nisye_app LOGIN PASSWORD %L', :'app_pw')
+ WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nisye_app') \gexec
+SELECT format('ALTER ROLE nisye_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L', :'app_pw') \gexec
+
+SELECT format('CREATE ROLE nisye_backup LOGIN PASSWORD %L', :'backup_pw')
+ WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nisye_backup') \gexec
+SELECT format('ALTER ROLE nisye_backup WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD %L', :'backup_pw') \gexec
+GRANT pg_read_all_data TO nisye_backup;
+
+REVOKE ALL ON DATABASE :"dbname" FROM PUBLIC;
+GRANT CONNECT ON DATABASE :"dbname" TO nisye_app, nisye_backup;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO nisye_app;
+
+-- tables the owner creates later (every migration) ...
+ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO nisye_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE :"owner" IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO nisye_app;
+-- ... and tables that already exist (when run on an existing database)
+GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO nisye_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nisye_app;

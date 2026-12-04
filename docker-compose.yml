@@ -1,0 +1,91 @@
+# Four services, three database identities:
+#   postgres  the database; on first start creates the app and backup roles (scripts/db)
+#   migrate   one-shot: applies migrations as the schema owner, then exits
+#   app       the bot; connects as nisye_app (read + insert only, cannot rewrite history)
+#   backup    daily verified dump; connects as nisye_backup (read only)
+# The owner password (POSTGRES_PASSWORD) is given to postgres and migrate only.
+
+services:
+  postgres:
+    image: postgres:16.16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nisye
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: nisye
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}
+      BACKUP_DB_PASSWORD: ${BACKUP_DB_PASSWORD:?set BACKUP_DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/db:/docker-entrypoint-initdb.d:ro
+      - ./scripts:/scripts:ro
+      - ./backups:/backups:ro        # for restore checks (DEPLOY.md)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nisye -d nisye"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # No ports published: only the other containers can reach it.
+
+  migrate:
+    build: .
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DB_HOST: postgres
+      DB_NAME: nisye
+      DB_USER: nisye
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?set BOT_TOKEN in .env}
+      OWNER_TG_IDS: ${OWNER_TG_IDS:?set OWNER_TG_IDS in .env}
+      SHOP_NAME: ${SHOP_NAME:-Rufat}
+      TIMEZONE: ${TIMEZONE:-Asia/Baku}
+      DEFAULT_DUE_DAYS: ${DEFAULT_DUE_DAYS:-30}
+      STALE_DAYS: ${STALE_DAYS:-60}
+      DB_HOST: postgres
+      DB_NAME: nisye
+      DB_USER: nisye_app
+      DB_PASSWORD: ${APP_DB_PASSWORD}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  backup:
+    image: postgres:16.16
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: nisye_backup
+      PGPASSWORD: ${BACKUP_DB_PASSWORD}
+      PGDATABASE: nisye
+      KEEP_DAYS: "30"
+      KEEP_MIN: "7"
+      INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      MAX_AGE_HOURS: ${BACKUP_MAX_AGE_HOURS:-26}
+      OFFSITE_MAX_AGE_HOURS: ${OFFSITE_MAX_AGE_HOURS:-0}
+    volumes:
+      - ./backups:/backups
+      - ./scripts:/scripts:ro
+    entrypoint: ["bash", "/scripts/backup.sh"]
+    command: ["loop"]
+    healthcheck:
+      # "unhealthy" in `docker compose ps` = the last good dump is too old, missing or changed,
+      # or (with OFFSITE_MAX_AGE_HOURS set) the verified off-server copy is too old
+      test: ["CMD", "bash", "/scripts/backup.sh", "check"]
+      interval: 30m
+      timeout: 60s  # recomputes the checksum of the last dump
+      start_period: 1h
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

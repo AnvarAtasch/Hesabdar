@@ -1,0 +1,60 @@
+# M1 audit · 3 December 2026
+
+**Hold release for real ledger data.** A confirmed card can charge a different customer from the one displayed. A failed daily dump can look successful and trigger deletion of older backups. Both outcomes occurred in local checks. The core balance and settlement calculations passed an independent qepik-by-qepik check, and all 67 existing tests passed with PostgreSQL.
+
+Scope covers the 42 original files under `nisye-bot/`, including the initial migration, Telegram dispatcher, operations guide and test fixtures. The supplied tree has no Git metadata or prior numeric test report. File and line references in all five reports refer to this snapshot, relative to `nisye-bot/`. Only the audit documents were added. [Test results and method](TEST_GAPS.md) · [Architecture](ARCHITECTURE_REVIEW.md) · [Security](SECURITY_REVIEW.md) · [Proposed sequence](REMEDIATION_PLAN.md)
+
+## Local skills inventory
+
+Searched the project, user-level agent skill directories, plugin installations and caches, and sibling workspaces. Inspected names and descriptions across 996 discoverable local skill manifests, including duplicate copies, marketplace catalogs and vendored source. M1 contains no project-specific skill or AGENTS.md. The following references fit the work.
+
+| Skill and local evidence | Relevance and use |
+|---|---|
+| GrillMe, locally named `grill-me`, `~/Gloin_dev/gloin/.agents/skills/grill-me/SKILL.md:8–12` | Check code before asking the decision owner. Surface one consequential choice at a time. The questions below apply that method to M1. Gloin-specific product rules belong to the sibling project. |
+| TDD, `~/Gloin_dev/gloin/.agents/skills/tdd/SKILL.md:12–22,34–44` | Observe behavior at a public boundary, use independent expected values, and start an approved fix with a failing regression. Applied the first two principles during the audit. |
+| `improve-codebase-architecture` and `domain-modeling`, in the same sibling skill directory, both `SKILL.md:8` | Relevant for tracing caller-to-storage decisions and clarifying “oldest,” “last” and “stale.” `to-spec/SKILL.md:8` becomes relevant after the owner settles a policy. |
+| `~/.codex/skills/.system/review-agent/SKILL.md:3–10` | Local defect-first review reference aimed at delegated change reviews. This audit covers a whole snapshot. |
+| Claude Security marketplace's `threat-model`, `attack-surface-analysis`, `ci-review`; cached Superpowers `systematic-debugging`, `verification-before-completion`, `test-driven-development` | Related catalog material for trust boundaries, diagnosis and verification. Presence in a cache does not establish activation for M1. No hosted review was used. |
+
+The GrillMe and TDD files in `~/Gloin_dev/gloin-sprint-6/.agents/skills/` are byte-identical to their respective Gloin copies. The Hermes source snapshot under `gloin-sprint-3/data/architecture-audit/` also includes versions of both. Neither named skill appears in the active global catalog for this project.
+
+## Findings by release impact
+
+**Evidence.** “Observed” means an independent local run exercised the behavior. “Code” means the implementation or configuration establishes the issue. Conditional exposure is identified separately. Critical denotes potential loss of the recoverable ledger, High denotes wrong-account posting, material disclosure, integrity or recovery failure, Medium denotes incorrect feedback, bounded loss of function or a conditional operational risk, and Low denotes maintainability or hardening. No actual disclosure or production data loss was observed.
+
+| ID | Severity | Evidence | Finding and source |
+|---|---|---|---|
+| R1 | Critical | Observed | A failed dump publishes a valid gzip containing zero SQL bytes, reports success and enters retention cleanup. Repeated failures can age out the last useful local dump. `scripts/backup.sh:10–19` |
+| F1 | High | Observed | Two ordinary choices share a mutable draft and confirmation token. With reordered message edits the visible card named Ali Alpha and its save booked Ali Beta. `app/adapters/telegram/handlers.py:215–226,244–258` |
+| F2 | High | Observed / code | Cancel after a successful save reports “cancelled” even though the row persists. A failed save consumes the draft before rollback. A successful commit followed by a failed reply has no replayable receipt. Re-entering can duplicate the transaction. `app/adapters/telegram/handlers.py:121–131,244–275` |
+| F3 | High | Observed | Two pending sales for the same previously unknown person created two accounts. Each confirmation unconditionally creates the customer captured at preview time. Later balances and ageing are split. `app/adapters/telegram/handlers.py:87–89,113–119`; `app/service.py:59–64` |
+| F4 | Medium | Observed | A preview on 2 December showed 1 January due. Confirmation after local midnight stored 2 January. `app/adapters/telegram/handlers.py:98,225–226,259–260`; `app/service.py:75` |
+| F5 | Medium | Observed | A live debt becomes unreachable by ordinary undo when 100 newer entries and their 100 reversals occupy the search window. The bot reports no entry while 100 qepik remain. `app/db/repos.py:137–146`; `app/service.py:83–89`; `app/adapters/telegram/handlers.py:203–206` |
+| F6 | Medium | Observed | Overlapping writes returned balances of 300 and 50 qepik from an opening 100. The durable balance was 250. Both writes survived. A debt against credit also produced a receipt saying the customer “owes −5.50 ₼”. `app/service.py:69–80`; `app/adapters/telegram/render.py:38–46`; `app/texts.py:35` |
+| F7 | Medium | Observed | The command parser accepts one qepik above BIGINT capacity. Direct service calls silently persisted 1.9 qepik as 1. The standalone converter also rounds away a sufficiently long fractional tail. Ordinary in-range bot inputs converted exactly. `app/service.py:48,69–75`; `app/core/money.py:10–20`; `app/core/parsing.py:17,45–59`; `app/db/migrations/versions/0001_initial.py:53` |
+| S1 | High | Code, conditional | Owner-only filters check the sender but replies use the originating chat. An owner querying in a group can expose balances, phone numbers and notes to other members. `app/adapters/telegram/handlers.py:39–47,133–140,187–199` |
+| S2 | High | Code, conditional | Bootstrap selects the first shop and adds configured owners there. With more than one shop, a newly configured owner can be attached to another shop's ledger. `app/db/repos.py:30–47`; `app/main.py:35–46` |
+| S3 | High | Code | Foreign keys ensure existence but allow mismatched shop/customer/actor references. Reversal rows can refer to an unrelated account or reversal, or record a different amount. Service lookups protect ordinary paths. `app/db/migrations/versions/0001_initial.py:49–62`; `app/service.py:98–114` |
+| S4 | High | Code | Default Compose app and backup use the PostgreSQL bootstrap superuser. Append-only triggers stop ordinary DML, while both runtime credentials retain schema administration powers. `docker-compose.yml:6–8,21–24,31–35`; `Dockerfile:18` |
+| R2 | High | Code | The restore drill can continue after decompression or SQL errors and call a row count success. The move procedure uses the latest dump while the old writer may still accept sales. `DEPLOY.md:71–77,82–85` |
+| S5 | Medium | Code / observed local mode | Database exception traces can contain bound personal data. Dump files inherit the process umask. The audit dump was mode 0644 inside a private temporary directory. `app/adapters/telegram/handlers.py:264–266,317–319`; `app/db/session.py:6–8`; `scripts/backup.sh:7–15` |
+| A1 | Medium | Code | Customer, shop and history reads grow with the full ledger. One status reply can exceed the Telegram message limit with otherwise valid notes. `app/db/repos.py:113–133`; `app/adapters/telegram/render.py:73–86,152–164`; `app/adapters/telegram/handlers.py:140` |
+| A2 | Medium | Code | All integrity exceptions during reversal are presented as “already reversed”, including actor FK failures. `app/service.py:103–116`; `app/adapters/telegram/handlers.py:293–295` |
+| A3 | Low | Code | Handlers own use cases, transactions and time policy; presentation imports database models and repeats domain projection. `app/service.py:1–2,26–39`; `app/adapters/telegram/handlers.py:158–177,248–263`; `app/adapters/telegram/render.py:10–11,73–74` |
+| A4 | Low | Code | Unlocked dependency ranges and mutable image tags make a rebuild time-dependent. No Compose app or backup freshness health check is specified. `requirements.txt:1–6`; `Dockerfile:1,8–9`; `docker-compose.yml:11–15,18–43` |
+
+## Financial rules checked
+
+- Entries store positive integer qepik with a signed BIGINT limit per row. The ledger sums Python integers, and formatting uses integer division and remainder. A signed customer balance carries overpayment as credit. Floating-point similarity scores are confined to matching. `app/core/money.py:23–28`; `app/core/ledger.py:72–99`; `app/core/matching.py:52–63`; `app/db/migrations/versions/0001_initial.py:53,59–62`.
+- Effective debts sort by due date, creation timestamp and ID. Effective payments form one pool. Only the remaining principal with due date strictly before the shop's current day is overdue. The stale threshold is inclusive and uses the shop-local date of the latest effective payment or earliest effective debt. Reversing a payment recomputes the open debts and the last-payment clock. An independent one-qepik queue agreed across 1,000 deterministic shuffled ledgers. `app/core/ledger.py:53–57,78–118`; `app/main.py:45–46`.
+- The same token produced one row under two concurrent save taps in one process. Two independent concurrent undo transactions yielded one successful reversal and one “already reversed.” Both usefully narrow F1 and F2. Same-token safety does not bind the token to what the card displayed or recover its receipt after commit. `app/adapters/telegram/handlers.py:121–131,241–269`; `app/db/migrations/versions/0001_initial.py:56`.
+
+## Questions for the decision owner
+
+1. **Which debt has priority if terms change?** A January 1 sale due February 1 and a January 5 sale due January 20 lead to different overdue amounts after one payment. The implementation pays the January 5 sale first. The README says “oldest debt”; the core specifies earliest due. Recommend documenting earliest due if that is the shop's practice. `README.md:23`; `app/core/ledger.py:6,78–91`.
+2. **When does a payment become assigned to a sale?** The pool carries prepayments forward and reallocates after reversals. A later sale with an earlier due date can draw money previously covering another debt. Recommend retaining this as a current-position ledger if the owner does not require historical, per-payment allocations. `app/core/ledger.py:78–99`; `tests/test_ledger.py:72–85`.
+3. **When does the stale clock restart?** A fully paid customer returning after 90 days can be marked stale on the day of a new sale because the previous payment was 90 days ago. Decide whether the clock measures time since any payment or age of the current unpaid episode. `README.md:13`; `app/core/ledger.py:101–118`.
+4. **What does an undo card authorize after another sale?** An old card reverses its named entry; Keep edits the message but persists no decision. The code only finds “last” when creating the card. Recommend binding approval to the displayed entry, with an explicit expiry and terminal Keep state. `app/adapters/telegram/handlers.py:201–209,284–315`; `app/adapters/telegram/keyboards.py:41–45`.
+5. **How should owners distinguish people with identical names?** Reconfirm a newly discovered candidate at save time and offer phone or another shop-approved discriminator. A unique-name constraint alone would merge legitimate people. The current picker displays only the name. `README.md:21`; `app/adapters/telegram/keyboards.py:23–28`; `app/db/repos.py:76–82`.
+
+These are unsettled business choices. None is needed to establish the observed wrong-customer posting or false-success backup. Fixes await owner approval.
